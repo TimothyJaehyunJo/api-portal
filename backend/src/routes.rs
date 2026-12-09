@@ -1,6 +1,6 @@
 use axum::{
     body::Body,
-    extract::{ConnectInfo, Multipart, Path, Query, Request, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path, Query, Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{any, get, post, put},
@@ -128,6 +128,7 @@ pub fn build_api_router(state: SharedState) -> Router {
         .route("/gateway/{slug}/", any(gateway_root))
         .route("/gateway/{slug}/{*subpath}", any(gateway_subpath))
         .merge(swagger)
+        .layer(DefaultBodyLimit::max(100 * 1024 * 1024))
         .with_state(state)
 }
 

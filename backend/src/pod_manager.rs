@@ -613,11 +613,22 @@ impl PodManager {
             let mut archive = ZipArchive::new(reader)?;
             for i in 0..archive.len() {
                 let mut file = archive.by_index(i)?;
-                let outpath = match file.enclosed_name() {
-                    Some(p) => pod_dir.join(p),
+                let rel_raw = match file.enclosed_name() {
+                    Some(p) => p.to_string_lossy().replace('\\', "/"),
                     None => anyhow::bail!("Zip Slip 보안 위반 경로 감지"),
                 };
-                if file.is_dir() {
+                let mut rel_clean = std::path::PathBuf::new();
+                for comp in rel_raw.split('/').filter(|s| !s.is_empty() && *s != ".") {
+                    if comp == ".." {
+                        anyhow::bail!("Zip Slip 보안 위반 경로 감지");
+                    }
+                    rel_clean.push(comp);
+                }
+                if rel_clean.as_os_str().is_empty() {
+                    continue;
+                }
+                let outpath = pod_dir.join(&rel_clean);
+                if file.is_dir() || file.name().ends_with('/') || file.name().ends_with('\\') {
                     std::fs::create_dir_all(&outpath)?;
                 } else {
                     if let Some(parent) = outpath.parent() {
@@ -720,10 +731,19 @@ impl PodManager {
                         (py, r)
                     })
                     .await?;
-                    if let Ok(res) = out.1 {
-                        if res.status.success() {
+                    match out.1 {
+                        Ok(res) if res.status.success() => {
                             python_exe = out.0.to_string_lossy().to_string();
                             logs.push("Pod 전용 uv 가상환경 패키지 설치 완료".to_string());
+                        }
+                        Ok(res) => {
+                            anyhow::bail!(
+                                "uv pip install 실패: {}",
+                                String::from_utf8_lossy(&res.stderr)
+                            );
+                        }
+                        Err(e) => {
+                            anyhow::bail!("uv 실행 실패: {}", e);
                         }
                     }
                 }
