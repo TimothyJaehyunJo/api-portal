@@ -49,7 +49,7 @@ docker compose build
 docker compose up -d
 ```
 
-- **React Health 대시보드**: http://localhost:5173
+- **React Health 대시보드**: http://localhost:8888
 - **Rust Backend API & Swagger UI**: http://localhost:8800/docs
 
 재부팅 등으로 WSL 호스트 IP가 변경된 경우 아래 명령으로 호스트 IP를 갱신해 실행합니다.
@@ -387,7 +387,7 @@ kubectl exec -n api-portal frontend -- nginx -s reload
 
 - **접속 확인**: `http://<K8S_NODE_IP>:30080` 또는 포트 포워딩:
   ```bash
-  kubectl port-forward -n api-portal svc/frontend 5173:80
+  kubectl port-forward -n api-portal svc/frontend 8888:80
   kubectl port-forward -n api-portal svc/backend 8800:8800
   ```
 - **DB 연결 실패 시**: `kubectl exec -n api-portal backend -- curl -v telnet://<LOCAL_PC_IP>:5433`로 TCP 도달 여부, Windows 방화벽 `5433` 및 `pg_hba.conf` 확인
