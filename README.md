@@ -1,34 +1,23 @@
 # PolyServe API Portal (Rust Backend + React Dashboard + PostgreSQL 16)
 
-Python, Node.js, Java 소스코드를 업로드하여 **N개의 격리 Pod**로 실행하고, **내장 L7 로드밸런서**와 **API별 Rate Limiter**로 트래픽을 제어하며, **무중단(Blue-Green) 교체** 및 **실시간 Health 모니터링**을 제공하는 Docker 기반 API 포탈입니다.
+Python, Node.js, Java 소스코드를 업로드하여 **N개의 격리 Pod**로 실행하고, **내장 L7 로드밸런서**와 **API별 Rate Limiter**로 트래픽을 제어하며, **무중단(Blue-Green) 교체** 및 **실시간 Health 모니터링**을 제공하는 API 포탈입니다. Docker Compose, 독립 Linux 서버, Kubernetes(K8s) 환경 배포를 모두 지원합니다.
+
+---
 
 ## 아키텍처 및 기술 스택
 
 | 구성 요소 | 기술 스택 | 역할 |
 | --- | --- | --- |
-| **Backend (`backend/`)** | **Rust** (Axum 0.8, Tokio, SQLx, Reqwest, DashMap, utoipa) | 멀티 런타임 Pod 빌드·격리 실행, L7 로드밸런서(`round_robin`, `least_connections`, `random`, `ip_hash`), Token Bucket Rate Limiter(`HTTP 429`), Blue-Green 무중단 교체, Swagger UI(`/docs`) |
-| **Frontend (`frontend/`)** | **React 19** + Vite + Tailwind CSS + Recharts + Nginx | 실시간 Health 대시보드, N-Pod 스케일링, 로드밸런서 전략 전환, Rate Limit 정책 설정, API 호출 테스터 |
+| **Backend (`backend/`)** | **Rust** (Axum 0.8, Tokio, SQLx, Reqwest, DashMap, utoipa) | 멀티 런타임(Python/Node.js/Java) Pod 빌드·격리 실행, L7 로드밸런서(`round_robin`, `least_connections`, `random`, `ip_hash`), Token Bucket Rate Limiter(`HTTP 429`), Blue-Green 무중단 교체, Swagger UI(`/docs`) |
+| **Frontend (`frontend/`)** | **React 19** + Vite 6 + Tailwind CSS 4 + Recharts 2 + Nginx | 실시간 Health 대시보드, N-Pod 스케일링, 로드밸런서 전략 전환, Rate Limit 정책 설정, API 호출 테스터 |
 | **Registry (로컬 Windows PC)** | **PostgreSQL 16 (`postgresql-x64-16`)** | `services`, `deployments`, `pods`, `health_logs` 영속 관리 |
+| **Installers (`resources/`)** | Windows / Linux 설치 파일 및 자동 설치 스크립트 | 오프라인/수동 서버 구성을 위한 런타임 설치 파일 및 `install-backend.sh`, `install-frontend.sh` 제공 |
 
-## 실행 방법 (WSL / Docker Compose)
+---
 
-Backend와 Frontend는 Docker Compose로 실행되며, PostgreSQL은 로컬 Windows PC에 설치된 인스턴스를 사용합니다.
+## PostgreSQL 접속 정보 및 설정 위치
 
-```bash
-docker compose build
-docker compose up -d
-```
-
-- **React Health 대시보드**: http://localhost:5173
-- **Rust Backend API & Swagger UI**: http://localhost:8800/docs
-
-### 재부팅 등으로 WSL 호스트 IP가 변경된 경우
-
-```bash
-WINDOWS_HOST_IP=$(ip route show default | awk '{print $3}') docker compose up -d
-```
-
-## PostgreSQL 접속 정보 (로컬 Windows PC)
+### 접속 정보 (로컬 Windows PC)
 
 | 항목 | 값 |
 | --- | --- |
@@ -42,77 +31,78 @@ WINDOWS_HOST_IP=$(ip route show default | awk '{print $3}') docker compose up -d
 | **로컬 접속 URI** | `postgresql://postgres:postgres@localhost:5433/api_portal_v2` |
 | **컨테이너 접속 URI** | `postgresql://postgres:postgres@host.docker.internal:5433/api_portal_v2` |
 
-> `pg_hba.conf`에 WSL/Docker 대역(`172.16.0.0/12`, `scram-sha-256`) 접속이 허용되어 있습니다.
+> `C:\Program Files\PostgreSQL\16\data\pg_hba.conf`에 WSL/Docker 대역(`172.16.0.0/12`, `scram-sha-256`) 접속이 허용되어 있습니다.
 
-## 리포트 및 검증
+### 접속 정보 설정 위치
 
-- **5,000 VU 스트레스 테스트 리포트**: `stress_test_report.html` (`backend/src/bin/stress_test.rs`)
-- **Rust vs Python 백엔드 비교 리포트**: `backend_comparison_report.html`
-- **E2E 통합 검증**: `python backend/verify_e2e.py`
-
----
-
-## Kubernetes(K8s) 수동 설치 매뉴얼 (Docker 미사용, Pod 개별 배포)
-
-Docker 이미지를 빌드하거나 `docker compose`를 사용하지 않고, **로컬에서 빌드한 산출물을 Kubernetes의 `backend` Pod와 `frontend` Pod에 각각 수동으로 설치·기동**하는 절차입니다.
-
-### 1. 아키텍처 개요
-
-- **PostgreSQL 16 (외부 DB)**: 로컬 Windows PC에서 실행 (`<PC_IP>:5433`, DB: `api_portal_v2`)
-- **Backend Pod (`backend`)**: `debian:bookworm-slim` 베이스 컨테이너에 Rust 바이너리(`polyserve-backend`)와 멀티 런타임(Python/Node/Java)을 수동 설치 (`8800` 포트)
-- **Frontend Pod (`frontend`)**: `nginx:alpine` 베이스 컨테이너에 정적 빌드 파일(`frontend/dist`)과 [nginx.conf](frontend/nginx.conf)를 배치 (`80` 포트 → NodePort/LoadBalancer 노출)
-- **Service 이름 규약**: `frontend/nginx.conf`가 `http://backend:8800`으로 프록시하므로, K8s Backend Service 이름을 반드시 `backend`로 생성합니다.
+- **Docker Compose 실행 시**: [docker-compose.yml](docker-compose.yml)의 `services.backend.environment.DATABASE_URL` 및 `extra_hosts`
+- **직접 실행 시 (Linux / 로컬)**: 환경변수 `DATABASE_URL` (참고: [.env.example](.env.example), 미설정 시 [config.rs](backend/src/config.rs) 기본 동작에 따라 내장 PostgreSQL 모드로 동작)
 
 ---
 
-### 2. 사전 준비 (네트워크 & 로컬 PostgreSQL 설정)
+## 1. Docker Compose 실행 방법 (WSL / Docker)
 
-1. **로컬 PC IP 확인** (K8s 워커 노드에서 접근 가능한 IP 확인)
+Backend와 Frontend는 Docker Compose로 실행되며, PostgreSQL은 로컬 Windows PC에 설치된 인스턴스를 사용합니다.
+
+```bash
+docker compose build
+docker compose up -d
+```
+
+- **React Health 대시보드**: http://localhost:5173
+- **Rust Backend API & Swagger UI**: http://localhost:8800/docs
+
+재부팅 등으로 WSL 호스트 IP가 변경된 경우 아래 명령으로 호스트 IP를 갱신해 실행합니다.
+
+```bash
+WINDOWS_HOST_IP=$(ip route show default | awk '{print $3}') docker compose up -d
+```
+
+---
+
+## 2. Linux 서버 수동 설치 매뉴얼 (Backend / Frontend 분리)
+
+Docker를 사용하지 않고 **별도의 Linux 서버(Ubuntu/Debian x86_64 기준)**에 Backend와 Frontend를 각각 수동으로 설치·기동하는 절차입니다. [resources/linux](resources/linux)에 포함된 설치 파일과 전용 스크립트를 사용합니다.
+
+### 2-1. 사전 준비 (DB 원격 접속 허용)
+
+로컬 PC(또는 별도 DB 서버)의 PostgreSQL 16에 Backend 서버가 접속할 수 있도록 설정합니다.
+
+1. `postgresql.conf`에서 `listen_addresses = '*'`, `port = 5433` 확인
+2. `pg_hba.conf`에 Backend 서버 IP 대역 허용 추가 후 리로드:
+   ```text
+   host    all             all             <BACKEND_SERVER_IP>/32    scram-sha-256
+   ```
    ```powershell
-   ipconfig
+   $env:PGPASSWORD="postgres"
+   & "C:\Program Files\PostgreSQL\16\bin\psql.exe" -h 127.0.0.1 -p 5433 -U postgres -c "SELECT pg_reload_conf();"
    ```
-   > 예: `192.168.0.10` (단일 PC 내 Minikube/kind/Docker Desktop K8s가 아닌 외부/WSL 기반 클러스터라면 K8s 노드와 통신 가능한 LAN IP 또는 WSL 호스트 IP를 사용)
-
-2. **로컬 PostgreSQL 원격 접속 허용**
-   - `C:\Program Files\PostgreSQL\16\data\postgresql.conf` 확인:
-     ```ini
-     listen_addresses = '*'
-     port = 5433
-     ```
-   - `C:\Program Files\PostgreSQL\16\data\pg_hba.conf`에 K8s Pod CIDR(예: `10.244.0.0/16`) 및 노드 대역 추가 후 설정 리로드:
-     ```text
-     host    all             all             10.244.0.0/16           scram-sha-256
-     host    all             all             192.168.0.0/16          scram-sha-256
-     ```
-     ```powershell
-     $env:PGPASSWORD="postgres"
-     & "C:\Program Files\PostgreSQL\16\bin\psql.exe" -h 127.0.0.1 -p 5433 -U postgres -c "SELECT pg_reload_conf();"
-     ```
-   - **Windows 방화벽**: TCP `5433` 인바운드 규칙 허용
-
-3. **네임스페이스 및 DB 접속 Secret 생성**
-   ```bash
-   kubectl create namespace api-portal
-
-   kubectl create secret generic postgres-secret \
-     -n api-portal \
-     --from-literal=DATABASE_URL="postgresql://postgres:postgres@<LOCAL_PC_IP>:5433/api_portal_v2"
-   ```
+3. Windows 방화벽에서 TCP `5433` 인바운드 허용
 
 ---
 
-### 3. 로컬에서 산출물 빌드 (Docker 없이 직접 빌드)
+### 2-2. Backend Linux 서버 수동 설치
 
-1. **Backend 바이너리 및 Java Agent JAR 빌드** (Linux x86_64/arm64 타깃 — K8s 노드 아키텍처와 일치해야 함)
+1. **런타임 일괄 설치** (OpenJDK 17, Node.js 22, `uv`, Rust/Cargo, Python 3.12 + `fastapi`/`uvicorn`/`pydantic`/`httpx`)
    ```bash
-   # Rust 릴리즈 바이너리 빌드
+   cd /opt/api-portal/resources/linux
+   chmod +x install-backend.sh
+   sudo bash install-backend.sh
+   source /etc/profile.d/polyserve-backend-env.sh
+   ```
+
+2. **Backend 바이너리 및 Java Port Agent JAR 빌드**
+   ```bash
+   cd /opt/api-portal
+
+   # 1) Rust 릴리즈 바이너리 빌드
    cd backend
    cargo build --release
+   cd ..
    # 산출물: backend/target/release/polyserve-backend
 
-   # Java Port Virtualization Agent JAR 빌드 (JDK 17+ 필요)
-   cd ..
-   mkdir -p /tmp/java-agent/classes/boot /tmp/java-agent/classes/agent /tmp/java-agent/out
+   # 2) Java Port Virtualization Agent JAR 빌드
+   mkdir -p /tmp/java-agent/classes/boot /tmp/java-agent/classes/agent
    cp -r data/hooks/java/src /tmp/java-agent/src
    sed -i 's/Opcodes\.ASM9/Opcodes.ASM7/g' /tmp/java-agent/src/agent/polyserve/agent/BindTransformer.java
 
@@ -130,23 +120,111 @@ Docker 이미지를 빌드하거나 `docker compose`를 사용하지 않고, **�
    Add-Exports: java.base/jdk.internal.org.objectweb.asm
    EOF
 
-   jar cf /tmp/java-agent/out/polyserve-port-hook-boot.jar -C /tmp/java-agent/classes/boot .
-   jar cfm /tmp/java-agent/out/polyserve-port-agent.jar /tmp/java-agent/MANIFEST.MF -C /tmp/java-agent/classes/agent .
+   jar cf data/hooks/java/polyserve-port-hook-boot.jar -C /tmp/java-agent/classes/boot .
+   jar cfm data/hooks/java/polyserve-port-agent.jar /tmp/java-agent/MANIFEST.MF -C /tmp/java-agent/classes/agent .
+   rm -rf /tmp/java-agent
    ```
 
-2. **Frontend 정적 파일 빌드**
+3. **systemd 서비스 등록 및 기동** (`/etc/systemd/system/polyserve-backend.service`)
+   > `polyserve-backend`는 작업 디렉터리(`WorkingDirectory`) 기준 `data/pods`, `data/logs`, `data/hooks`를 사용하므로 프로젝트 루트로 지정해야 합니다.
+
+   ```ini
+   [Unit]
+   Description=PolyServe API Portal Backend
+   After=network.target
+
+   [Service]
+   Type=simple
+   WorkingDirectory=/opt/api-portal
+   Environment="PORT=8800"
+   Environment="PYTHONUNBUFFERED=1"
+   Environment="PATH=/opt/python/3.12.10/bin:/opt/node/current/bin:/opt/java/jdk-17/bin:/opt/rust/cargo/bin:/usr/local/bin:/usr/bin:/bin"
+   Environment="DATABASE_URL=postgresql://postgres:postgres@<DB_HOST_IP>:5433/api_portal_v2"
+   ExecStart=/opt/api-portal/backend/target/release/polyserve-backend
+   Restart=always
+   RestartSec=3
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
    ```bash
-   cd frontend
-   npm ci --no-audit --no-fund
-   npm run build
-   # 산출물: frontend/dist/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now polyserve-backend
+   sudo systemctl status polyserve-backend
+   curl -fsS http://127.0.0.1:8800/api/health/overview
    ```
 
 ---
 
-### 4. Backend Pod 및 Service 수동 설치
+### 2-3. Frontend Linux 서버 수동 설치
 
-#### 4-1. PVC, Pod, Service 매니페스트 적용 (`k8s-backend.yaml`)
+1. **Node.js 22 및 Nginx 일괄 설치**
+   ```bash
+   cd /opt/api-portal/resources/linux
+   chmod +x install-frontend.sh
+   sudo bash install-frontend.sh
+   source /etc/profile.d/polyserve-frontend-env.sh
+   ```
+
+2. **정적 파일 빌드 및 웹 루트 배포**
+   ```bash
+   cd /opt/api-portal/frontend
+   npm ci --no-audit --no-fund
+   npm run build
+
+   sudo rm -rf /usr/share/nginx/html/*
+   sudo cp -r dist/* /usr/share/nginx/html/
+   ```
+
+3. **Nginx 리버스 프록시 설정 및 기동**
+   - [frontend/nginx.conf](frontend/nginx.conf)의 `http://backend:8800`을 실제 Backend 서버 주소(`http://<BACKEND_SERVER_IP>:8800`)로 변경해 적용합니다.
+   ```bash
+   sudo cp /opt/api-portal/frontend/nginx.conf /etc/nginx/conf.d/polyserve.conf
+   sudo sed -i 's|http://backend:8800|http://<BACKEND_SERVER_IP>:8800|g' /etc/nginx/conf.d/polyserve.conf
+   sudo rm -f /etc/nginx/sites-enabled/default
+
+   sudo nginx -t
+   sudo systemctl enable --now nginx
+   sudo systemctl reload nginx
+   ```
+   - 브라우저 접속 확인: `http://<FRONTEND_SERVER_IP>`
+
+---
+
+## 3. Kubernetes(K8s) 수동 설치 매뉴얼 (Docker 미사용, Pod 개별 배포)
+
+Docker 이미지를 빌드하거나 `docker compose`를 사용하지 않고, **로컬에서 빌드한 산출물을 Kubernetes의 `backend` Pod와 `frontend` Pod에 각각 수동으로 설치·기동**하는 절차입니다.
+
+### 3-1. 아키텍처 개요
+
+- **PostgreSQL 16 (외부 DB)**: 로컬 Windows PC에서 실행 (`<PC_IP>:5433`, DB: `api_portal_v2`)
+- **Backend Pod (`backend`)**: `debian:bookworm-slim` 베이스 컨테이너에 Rust 바이너리(`polyserve-backend`)와 멀티 런타임(Python/Node/Java)을 수동 설치 (`8800` 포트)
+- **Frontend Pod (`frontend`)**: `nginx:alpine` 베이스 컨테이너에 정적 빌드 파일(`frontend/dist`)과 [nginx.conf](frontend/nginx.conf)를 배치 (`80` 포트 → NodePort/LoadBalancer 노출)
+- **Service 이름 규약**: `frontend/nginx.conf`가 `http://backend:8800`으로 프록시하므로, K8s Backend Service 이름을 반드시 `backend`로 생성합니다.
+
+### 3-2. 사전 준비 (네트워크 & Secret 생성)
+
+1. **로컬 PostgreSQL에 K8s Pod/노드 대역 허용** (`pg_hba.conf` + 방화벽 `5433` 허용)
+   ```text
+   host    all             all             10.244.0.0/16           scram-sha-256
+   host    all             all             192.168.0.0/16          scram-sha-256
+   ```
+2. **네임스페이스 및 DB 접속 Secret 생성**
+   ```bash
+   kubectl create namespace api-portal
+
+   kubectl create secret generic postgres-secret \
+     -n api-portal \
+     --from-literal=DATABASE_URL="postgresql://postgres:postgres@<LOCAL_PC_IP>:5433/api_portal_v2"
+   ```
+
+### 3-3. 산출물 빌드 (Linux 타깃)
+
+- **Backend & Java Agent JAR**: [2-2절 2단계](#2-2-backend-linux-서버-수동-설치)와 동일하게 Linux 환경(또는 WSL Ubuntu)에서 `cargo build --release` 및 Java Agent JAR 빌드 수행
+- **Frontend**: `cd frontend && npm ci --no-audit --no-fund && npm run build`
+
+### 3-4. Backend Pod 및 Service 수동 설치 (`k8s-backend.yaml`)
 
 ```yaml
 apiVersion: v1
@@ -182,7 +260,6 @@ spec:
   containers:
     - name: backend
       image: debian:bookworm-slim
-      # 수동 설치를 위해 대기 상태로 먼저 기동한 뒤 바이너리/패키지 설치
       command: ["/bin/sh", "-c", "sleep infinity"]
       workingDir: /app
       ports:
@@ -227,12 +304,8 @@ spec:
 ```bash
 kubectl apply -f k8s-backend.yaml
 kubectl wait --for=condition=Ready pod/backend -n api-portal --timeout=120s
-```
 
-#### 4-2. Backend Pod 내부에 런타임 및 바이너리 수동 설치
-
-```bash
-# 1) 디렉터리 생성 및 런타임(Python, Node.js, JDK 17) 설치
+# 런타임 설치
 kubectl exec -n api-portal backend -- bash -c "
   mkdir -p /app/data/pods /app/data/logs/pods /app/data/hooks/java /app/data/hooks/python /app/data/hooks/node && \
   apt-get update && apt-get install -y --no-install-recommends \
@@ -242,27 +315,20 @@ kubectl exec -n api-portal backend -- bash -c "
   pip3 install --no-cache-dir --break-system-packages fastapi uvicorn[standard] pydantic httpx uv
 "
 
-# 2) 빌드한 바이너리 및 Java Agent JAR 복사
+# 바이너리 및 Java Agent JAR 복사 후 기동
 kubectl cp backend/target/release/polyserve-backend api-portal/backend:/app/polyserve-backend
-kubectl cp /tmp/java-agent/out/polyserve-port-hook-boot.jar api-portal/backend:/app/data/hooks/java/polyserve-port-hook-boot.jar
-kubectl cp /tmp/java-agent/out/polyserve-port-agent.jar api-portal/backend:/app/data/hooks/java/polyserve-port-agent.jar
+kubectl cp data/hooks/java/polyserve-port-hook-boot.jar api-portal/backend:/app/data/hooks/java/polyserve-port-hook-boot.jar
+kubectl cp data/hooks/java/polyserve-port-agent.jar api-portal/backend:/app/data/hooks/java/polyserve-port-agent.jar
 kubectl exec -n api-portal backend -- chmod +x /app/polyserve-backend
-
-# 3) Backend 프로세스 기동 (백그라운드 실행 및 로그 확인)
 kubectl exec -n api-portal backend -- bash -c "nohup /app/polyserve-backend > /app/data/logs/backend.log 2>&1 &"
 kubectl exec -n api-portal backend -- curl -fsS http://127.0.0.1:8800/api/health/overview
 ```
 
-> **참고**: 재기동 시 자동 실행되도록 하려면 설치 완료 후 Pod의 `command`를 `["/app/polyserve-backend"]`로 변경하고 `readinessProbe`(`httpGet: /api/health/overview:8800`)를 추가해 재생성(또는 Deployment 전환)하는 것을 권장합니다.
+> **참고**: 재기동 시 자동 실행되도록 하려면 설치 완료 후 Pod의 `command`를 `["/app/polyserve-backend"]`로 변경하고 `readinessProbe`(`httpGet: /api/health/overview:8800`)를 추가해 Deployment로 전환하는 것을 권장합니다.
 
----
-
-### 5. Frontend Pod 및 Service 수동 설치
-
-#### 5-1. Nginx ConfigMap, Pod, Service 적용 (`k8s-frontend.yaml`)
+### 3-5. Frontend Pod 및 Service 수동 설치 (`k8s-frontend.yaml`)
 
 ```bash
-# 기존 frontend/nginx.conf를 ConfigMap으로 등록
 kubectl create configmap frontend-nginx-conf \
   -n api-portal \
   --from-file=default.conf=frontend/nginx.conf
@@ -310,45 +376,34 @@ spec:
 ```bash
 kubectl apply -f k8s-frontend.yaml
 kubectl wait --for=condition=Ready pod/frontend -n api-portal --timeout=120s
-```
 
-#### 5-2. Frontend 정적 파일 복사 및 Nginx 반영
-
-```bash
-# 로컬에서 빌드한 frontend/dist 내용을 Pod 내부 Nginx 웹 루트로 복사
 kubectl exec -n api-portal frontend -- rm -rf /usr/share/nginx/html/*
 kubectl cp frontend/dist/. api-portal/frontend:/usr/share/nginx/html/
-
-# Nginx 설정 검증 및 리로드
 kubectl exec -n api-portal frontend -- nginx -t
 kubectl exec -n api-portal frontend -- nginx -s reload
 ```
 
+### 3-6. K8s 배포 검증 및 트러블슈팅
+
+- **접속 확인**: `http://<K8S_NODE_IP>:30080` 또는 포트 포워딩:
+  ```bash
+  kubectl port-forward -n api-portal svc/frontend 5173:80
+  kubectl port-forward -n api-portal svc/backend 8800:8800
+  ```
+- **DB 연결 실패 시**: `kubectl exec -n api-portal backend -- curl -v telnet://<LOCAL_PC_IP>:5433`로 TCP 도달 여부, Windows 방화벽 `5433` 및 `pg_hba.conf` 확인
+- **Frontend `/api/` 호출 `502 Bad Gateway` 시**: `kubectl get svc -n api-portal`에서 Backend Service 이름이 `backend`인지, `8800` 포트가 리슨 중인지 확인
+- **`Exec format error` 발생 시**: Windows `.exe`가 아닌 Linux 타깃(`x86_64-unknown-linux-gnu`)으로 빌드했는지 확인
+
 ---
 
-### 6. 배포 검증 및 트러블슈팅
+## 검증 및 부하 테스트
 
-1. **Pod 및 Service 상태 확인**
-   ```bash
-   kubectl get pods,svc -n api-portal
-   ```
-
-2. **접속 테스트**
-   - **NodePort 직접 접속**: `http://<K8S_NODE_IP>:30080`
-   - **로컬 포트 포워딩**:
-     ```bash
-     kubectl port-forward -n api-portal svc/frontend 5173:80
-     kubectl port-forward -n api-portal svc/backend 8800:8800
-     ```
-     - 대시보드: `http://localhost:5173`
-     - Swagger UI: `http://localhost:8800/docs`
-     - Health & DB 연결 확인: `http://localhost:8800/api/health/overview` (`"connected": true`, `"version": "PostgreSQL 16.16"` 확인)
-
-3. **자주 발생하는 문제 점검**
-   - **Backend가 PostgreSQL에 연결되지 않을 때**:
-     - `kubectl exec -n api-portal backend -- curl -v telnet://<LOCAL_PC_IP>:5433`로 TCP 도달 여부 확인
-     - Windows 방화벽 인바운드 `5433` 허용 여부 및 `pg_hba.conf`의 K8s Pod CIDR 허용 여부 확인
-   - **Frontend에서 `/api/` 호출이 `502 Bad Gateway`일 때**:
-     - Backend Service 이름이 `backend`인지(`kubectl get svc -n api-portal`)와 Backend Pod 내부 `8800` 포트 리슨 상태(`ps aux | grep polyserve-backend`) 확인
-   - **로컬에서 빌드한 바이너리가 Pod에서 `Exec format error`가 날 때**:
-     - Windows에서 직접 빌드한 `.exe`가 아닌 Linux 타깃(`x86_64-unknown-linux-gnu` 또는 WSL Ubuntu 내 `cargo build --release`)으로 빌드했는지 확인
+- **E2E 통합 검증**:
+  ```bash
+  python backend/verify_e2e.py
+  ```
+- **부하 테스트 바이너리 실행** ([stress_test.rs](backend/src/bin/stress_test.rs)):
+  ```bash
+  cd backend
+  cargo run --release --bin stress_test
+  ```
