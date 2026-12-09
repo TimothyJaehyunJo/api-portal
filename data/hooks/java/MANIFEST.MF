@@ -1,0 +1,5 @@
+Manifest-Version: 1.0
+Premain-Class: polyserve.agent.PortAgent
+Can-Retransform-Classes: true
+Can-Redefine-Classes: true
+Add-Exports: java.base/jdk.internal.org.objectweb.asm

@@ -1,0 +1,13 @@
+.git
+.run
+backend/target
+backend_python_legacy
+frontend/node_modules
+frontend/dist
+data/pgdata
+data/pgdata2
+data/deployments
+data/pods
+data/logs
+**/__pycache__
+*.pyc

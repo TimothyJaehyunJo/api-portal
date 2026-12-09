@@ -1,0 +1,38 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: api-portal-backend
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:${WINDOWS_HOST_IP:-172.22.208.1}"
+    environment:
+      PORT: 8800
+      DATABASE_URL: postgresql://postgres:postgres@host.docker.internal:5433/api_portal_v2
+    ports:
+      - "8800:8800"
+    volumes:
+      - backend_pods:/app/data/pods
+      - backend_logs:/app/data/logs
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8800/api/health/overview"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: api-portal-frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "5173:80"
+
+volumes:
+  backend_pods:
+  backend_logs:
