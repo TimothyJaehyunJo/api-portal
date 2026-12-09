@@ -948,8 +948,10 @@ impl PodManager {
             }
             if let Ok(resp) = self.http_client.get(&probe_url).timeout(Duration::from_millis(1200)).send().await {
                 if resp.status().as_u16() < 500 {
-                    // Detach child handle cleanly; OS process runs independently and is tracked by PID in PostgreSQL
-                    std::mem::forget(child);
+                    // Reap child process in background thread when it exits so it never becomes a <defunct> zombie
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
                     return Ok(pid);
                 }
             }
@@ -1255,6 +1257,82 @@ impl PodManager {
         }
     }
 
+    async fn respawn_dead_pod(
+        &self,
+        svc: &ServiceRow,
+        pod: &PodRow,
+        total_replicas: i32,
+    ) -> Result<(u16, u32, f64)> {
+        let current_status: Option<String> = sqlx::query_scalar("SELECT status FROM pods WHERE id = $1")
+            .bind(&pod.id)
+            .fetch_optional(&self.pool)
+            .await?;
+        if current_status.as_deref() != Some("RUNNING") {
+            anyhow::bail!("Pod 상태가 RUNNING이 아니므로 재기동을 건너뜁니다");
+        }
+
+        self.release_port(pod.port as u16);
+        let new_port = self.allocate_port()?;
+        let pod_dir = std::path::PathBuf::from(&pod.pod_dir);
+        let pod_tmp_dir = pod_dir.join(".tmp");
+        let _ = std::fs::create_dir_all(&pod_tmp_dir);
+        let log_file = std::path::PathBuf::from(&pod.log_file);
+
+        let (cmd, _build_log) = match self
+            .build_and_prepare_pod_command(&svc.runtime, &pod_dir, &svc.entrypoint, new_port)
+            .await
+        {
+            Ok(res) => res,
+            Err(e) => {
+                self.release_port(new_port);
+                return Err(e);
+            }
+        };
+
+        let t0 = Instant::now();
+        let new_pid = match self
+            .spawn_and_wait_pod_ready(
+                &cmd,
+                &pod_dir,
+                &pod_tmp_dir,
+                &log_file,
+                new_port,
+                &svc.health_path,
+                &svc.slug,
+                &pod.pod_name,
+                pod.pod_index,
+                total_replicas,
+                pod.version,
+            )
+            .await
+        {
+            Ok(p) => p,
+            Err(e) => {
+                self.release_port(new_port);
+                return Err(e);
+            }
+        };
+        let latency_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+
+        let updated = sqlx::query(
+            "UPDATE pods SET port = $1, pid = $2, is_healthy = TRUE, last_latency_ms = $3, last_checked_at = NOW(), last_error = NULL WHERE id = $4 AND status = 'RUNNING'",
+        )
+        .bind(new_port as i32)
+        .bind(new_pid as i64)
+        .bind(latency_ms)
+        .bind(&pod.id)
+        .execute(&self.pool)
+        .await?;
+
+        if updated.rows_affected() == 0 {
+            Self::terminate_pid_tree(new_pid);
+            self.release_port(new_port);
+            anyhow::bail!("Pod가 재기동 중 중지되어 새 프로세스를 정리했습니다");
+        }
+
+        Ok((new_port, new_pid, latency_ms))
+    }
+
     pub async fn run_health_check_cycle(&self) {
         let running_services: Vec<ServiceRow> = match sqlx::query_as(
             "SELECT * FROM services WHERE status = 'RUNNING'",
@@ -1306,7 +1384,8 @@ impl PodManager {
             for pod in &pods {
                 let (alive, cpu, mem) = if let Some(pid_i64) = pod.pid {
                     let root_pid = pid_i64 as u32;
-                    if sys.process(Pid::from_u32(root_pid)).is_some() {
+                    if let Some(root_proc) = sys.process(Pid::from_u32(root_pid)) {
+                        if root_proc.status() != sysinfo::ProcessStatus::Zombie {
                         let mut queue = vec![root_pid];
                         let mut c_sum = 0.0_f64;
                         let mut m_sum = 0_u64;
@@ -1320,6 +1399,9 @@ impl PodManager {
                             }
                         }
                         (true, (c_sum * 100.0).round() / 100.0, ((m_sum as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0)
+                        } else {
+                            (false, 0.0, 0.0)
+                        }
                     } else {
                         (false, 0.0, 0.0)
                     }
@@ -1329,15 +1411,38 @@ impl PodManager {
 
                 if !alive {
                     pool_handle.set_pod_health(&pod.id, false);
-                    let err_msg = "Pod 프로세스가 비정상 종료되었습니다.".to_string();
-                    last_err = Some(err_msg.clone());
-                    let _ = sqlx::query(
-                        "UPDATE pods SET is_healthy = FALSE, cpu_percent = 0, memory_mb = 0, last_checked_at = NOW(), last_error = $1 WHERE id = $2",
-                    )
-                    .bind(&err_msg)
-                    .bind(&pod.id)
-                    .execute(&self.pool)
-                    .await;
+                    tracing::warn!(
+                        "Pod '{}' (pid={:?}) 비정상 종료 감지 -> 자동 재기동 시도",
+                        pod.pod_name, pod.pid
+                    );
+                    match self.respawn_dead_pod(&svc, &pod, pods.len() as i32).await {
+                        Ok((new_port, new_pid, lat)) => {
+                            pool_handle.replace_pod_endpoint(Arc::new(PodEndpoint::new(
+                                pod.id.clone(),
+                                pod.pod_name.clone(),
+                                pod.pod_index,
+                                new_port,
+                                pod.version,
+                            )));
+                            healthy_count += 1;
+                            latencies.push(lat);
+                            info!(
+                                "Pod '{}' 자동 재기동 성공 (port={}, pid={}, latency={}ms)",
+                                pod.pod_name, new_port, new_pid, lat
+                            );
+                        }
+                        Err(e) => {
+                            let err_msg = format!("Pod 프로세스 비정상 종료 및 자동 재기동 실패: {}", e);
+                            last_err = Some(err_msg.clone());
+                            let _ = sqlx::query(
+                                "UPDATE pods SET is_healthy = FALSE, cpu_percent = 0, memory_mb = 0, last_checked_at = NOW(), last_error = $1 WHERE id = $2",
+                            )
+                            .bind(&err_msg)
+                            .bind(&pod.id)
+                            .execute(&self.pool)
+                            .await;
+                        }
+                    }
                     continue;
                 }
 

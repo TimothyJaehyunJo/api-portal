@@ -106,22 +106,48 @@ impl ServicePool {
         }
     }
 
+    pub fn pod_count(&self) -> usize {
+        self.pods.read().unwrap().len()
+    }
+
+    pub fn replace_pod_endpoint(&self, endpoint: Arc<PodEndpoint>) {
+        let mut guard = self.pods.write().unwrap();
+        if let Some(slot) = guard.iter_mut().find(|p| p.pod_id == endpoint.pod_id) {
+            *slot = endpoint;
+        } else {
+            guard.push(endpoint);
+        }
+    }
+
     pub fn select_pod(&self, client_ip: &str) -> Option<(Arc<PodEndpoint>, LbStrategy)> {
+        self.select_pod_excluding(client_ip, &[])
+    }
+
+    pub fn select_pod_excluding(
+        &self,
+        client_ip: &str,
+        excluded_ids: &[String],
+    ) -> Option<(Arc<PodEndpoint>, LbStrategy)> {
         let strategy = *self.strategy.read().unwrap();
         let guard = self.pods.read().unwrap();
-        if guard.is_empty() {
+        let remaining: Vec<Arc<PodEndpoint>> = guard
+            .iter()
+            .filter(|p| !excluded_ids.iter().any(|ex| ex == &p.pod_id))
+            .cloned()
+            .collect();
+        if remaining.is_empty() {
             return None;
         }
 
-        let healthy: Vec<Arc<PodEndpoint>> = guard
+        let healthy: Vec<Arc<PodEndpoint>> = remaining
             .iter()
             .filter(|p| p.healthy.load(Ordering::Relaxed))
             .cloned()
             .collect();
 
-        // Circuit-breaker preference: use healthy pods; if none are marked healthy yet, fallback to pool
+        // Circuit-breaker preference: use healthy pods; if none are marked healthy yet, fallback to remaining
         let candidates: Vec<Arc<PodEndpoint>> = if healthy.is_empty() {
-            guard.clone()
+            remaining
         } else {
             healthy
         };

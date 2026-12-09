@@ -923,62 +923,103 @@ async fn proxy_gateway(
         return resp;
     }
 
-    // 2. Load Balancer Pod Selection (Round-Robin / Least-Connections / Random / IP-Hash)
-    let Some((pod, strategy)) = pool.select_pod(&client_ip) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "detail": format!("서비스 '{}'에 사용 가능한 Pod가 없습니다.", slug) })),
-        )
-            .into_response();
-    };
-
+    // 2. Load Balancer Pod Selection with immediate unhealthy marking & failover retry
     let clean_sub = subpath.trim_start_matches('/');
-    let mut target_url = format!("http://127.0.0.1:{}/{}", pod.port, clean_sub);
-    if let Some(q) = req.uri().query() {
-        target_url.push('?');
-        target_url.push_str(q);
-    }
-
     let method = req.method().clone();
     let req_headers = req.headers().clone();
+    let query_str = req.uri().query().map(|q| q.to_string());
     let body_bytes = match axum::body::to_bytes(req.into_body(), 16 * 1024 * 1024).await {
         Ok(b) => b,
         Err(e) => {
             return (StatusCode::BAD_REQUEST, format!("Body read error: {}", e)).into_response();
         }
     };
-
     let reqwest_method = reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
-    let mut upstream_req = state.pm.http_client.request(reqwest_method, &target_url);
-    for (k, v) in &req_headers {
-        let lower = k.as_str().to_lowercase();
-        if matches!(lower.as_str(), "host" | "connection" | "content-length" | "transfer-encoding") {
-            continue;
+
+    let max_attempts = pool.pod_count().max(1);
+    let mut tried_ids: Vec<String> = Vec::with_capacity(max_attempts);
+    let mut chosen_pod = None;
+    let mut chosen_strategy = LbStrategy::RoundRobin;
+    let mut upstream_opt = None;
+    let mut latency_ms = 0.0_f64;
+    let mut last_err_msg: Option<String> = None;
+
+    for _ in 0..max_attempts {
+        let Some((pod, strategy)) = pool.select_pod_excluding(&client_ip, &tried_ids) else {
+            break;
+        };
+
+        let mut target_url = format!("http://127.0.0.1:{}/{}", pod.port, clean_sub);
+        if let Some(ref q) = query_str {
+            target_url.push('?');
+            target_url.push_str(q);
         }
-        if let Ok(val) = v.to_str() {
-            upstream_req = upstream_req.header(k.as_str(), val);
+
+        let mut upstream_req = state.pm.http_client.request(reqwest_method.clone(), &target_url);
+        for (k, v) in &req_headers {
+            let lower = k.as_str().to_lowercase();
+            if matches!(lower.as_str(), "host" | "connection" | "content-length" | "transfer-encoding") {
+                continue;
+            }
+            if let Ok(val) = v.to_str() {
+                upstream_req = upstream_req.header(k.as_str(), val);
+            }
+        }
+        if !body_bytes.is_empty() && method != Method::GET && method != Method::HEAD {
+            upstream_req = upstream_req.body(body_bytes.clone());
+        }
+
+        pod.active_conns.fetch_add(1, Ordering::Relaxed);
+        let t0 = Instant::now();
+        let res = upstream_req.send().await;
+        pod.active_conns.fetch_sub(1, Ordering::Relaxed);
+        latency_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+
+        match res {
+            Ok(r) => {
+                chosen_pod = Some(pod);
+                chosen_strategy = strategy;
+                upstream_opt = Some(r);
+                break;
+            }
+            Err(e) => {
+                // Immediately mark this Pod unhealthy and failover to another healthy Pod
+                pool.set_pod_health(&pod.pod_id, false);
+                let err_detail = format!("Pod '{}' 프록시 오류: {}", pod.pod_name, e);
+                last_err_msg = Some(err_detail.clone());
+                tried_ids.push(pod.pod_id.clone());
+
+                let failed_pod_id = pod.pod_id.clone();
+                let db = state.pm.pool.clone();
+                tokio::spawn(async move {
+                    let _ = sqlx::query(
+                        "UPDATE pods SET is_healthy = FALSE, last_checked_at = NOW(), last_error = $1 WHERE id = $2",
+                    )
+                    .bind(&err_detail)
+                    .bind(&failed_pod_id)
+                    .execute(&db)
+                    .await;
+                });
+            }
         }
     }
-    if !body_bytes.is_empty() && method != Method::GET && method != Method::HEAD {
-        upstream_req = upstream_req.body(body_bytes);
-    }
 
-    pod.active_conns.fetch_add(1, Ordering::Relaxed);
-    let t0 = Instant::now();
-    let res = upstream_req.send().await;
-    pod.active_conns.fetch_sub(1, Ordering::Relaxed);
-    let latency_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
-
-    let upstream = match res {
-        Ok(r) => r,
-        Err(e) => {
-            return (
+    let (Some(pod), Some(upstream)) = (chosen_pod, upstream_opt) else {
+        return if let Some(msg) = last_err_msg {
+            (
                 StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({ "detail": format!("Pod '{}' 프록시 오류: {}", pod.pod_name, e) })),
+                Json(serde_json::json!({ "detail": msg })),
             )
-                .into_response();
-        }
+                .into_response()
+        } else {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({ "detail": format!("서비스 '{}'에 사용 가능한 Pod가 없습니다.", slug) })),
+            )
+                .into_response()
+        };
     };
+    let strategy = chosen_strategy;
 
     pod.total_requests.fetch_add(1, Ordering::Relaxed);
 
