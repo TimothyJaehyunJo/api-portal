@@ -1,0 +1,6 @@
+--no-index
+--find-links ./wheels
+fastapi>=0.115.0
+uvicorn>=0.30.0
+pydantic>=2.0.0
+humanize>=4.10.0
