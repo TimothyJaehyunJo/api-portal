@@ -15,6 +15,21 @@ Python, Node.js, Java 소스코드를 업로드하여 **N개의 격리 Pod**로 
 
 ---
 
+## 게이트웨이 슬러그(Slug) 및 라우팅 동작
+
+**게이트웨이 슬러그(`slug`)**는 업로드된 각 API 서비스를 게이트웨이 URL 경로에서 식별하기 위한 **고유한 URL 친화적 라우팅 키**입니다.
+
+- **생성 규칙**: 서비스 생성(`POST /api/services`) 시 `slug`를 직접 지정하지 않으면 [pod_manager.rs](backend/src/pod_manager.rs)의 `PodManager::slugify`가 서비스 이름을 소문자·영숫자·하이픈(`-`, `_`) 형태로 자동 변환하며, 중복 시 `-2` 등의 접미사가 붙습니다.
+- **호출 URL 형식**:
+  - Frontend 프록시 경유: `http://localhost:8888/gateway/{slug}/...`
+  - Backend 직접 호출: `http://localhost:8800/gateway/{slug}/...`
+- **요청 처리 흐름** ([routes.rs](backend/src/routes.rs) `gateway_root` / `gateway_subpath` → `proxy_gateway`):
+  1. `state.pm.lb.get(&slug)`로 해당 `slug`에 매핑된 Pod 풀 조회 (미등록·중지 시 `503`)
+  2. `state.pm.rl.check_and_consume(...)`로 서비스별 Rate Limit 검사 (초과 시 `429`)
+  3. `pool.select_pod(&client_ip)`로 로드밸런서 전략에 따라 정상 Pod 선택 후 `http://127.0.0.1:{pod.port}/{subpath}`로 프록시 전달 (응답 헤더 `X-Portal-Service: {slug}` 포함)
+
+---
+
 ## PostgreSQL 접속 정보 및 설정 위치
 
 ### 접속 정보 (로컬 Windows PC)
